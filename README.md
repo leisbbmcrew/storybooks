@@ -8,6 +8,7 @@ App web in stile Storytel, in italiano: carichi libri (EPUB, TXT, HTML, Markdown
 - `docs/` – il sito (GitHub Pages: Settings → Pages → Branch `main`, cartella `/docs`)
   - `index.html`, `style.css`, `app.js` – interfaccia, lettore, importazione
   - `storage.js`, `telegram.js`, `telegram-config.js`, `telegram-lib.js` – Telegram
+  - `audio.js` – audiolibri: formati, tag, capitoli, divisione in partizioni
   - `piper.js`, `piper/` – voci offline Piper · `kokoro.js`, `kokoro/` – audiolibri Kokoro
   - `sw.js`, `manifest.webmanifest`, icone – funzionamento offline e installazione come app
 - `.github/workflows/` – azioni manuali per ricompilare le librerie (di solito non servono)
@@ -23,6 +24,11 @@ App web in stile Storytel, in italiano: carichi libri (EPUB, TXT, HTML, Markdown
 - **Libreria**: filtri (In corso, Scaricati, Finiti, Con audio) e ordinamento; barra di avanzamento e segno di «finito» sulle copertine.
 - **Scheda libro**: trama, genere, durata, capitoli; Riproduci / Scarica per l'uso offline; modifica di titolo e autore, «segna come finito», azzera avanzamento, elimina (con conferma).
 - **Lettore**: tempo rimanente, velocità da 0,75× a 2×, timer di spegnimento anche «a fine capitolo», elenco capitoli, scorciatoie da tastiera (Spazio, ←/→, Maiusc+←/→, Esc), controlli nella schermata di blocco.
+- **Audiolibri** (scheda dedicata): carichi file audio in MP3, M4A, M4B, WAV, FLAC, OGG, Opus, AAC, WebM: un file per capitolo oppure un file unico (anche M4B con capitoli). Titolo, autore e copertina si leggono dai tag; poi si cercano genere e trama come per i libri.
+  - **Partizioni**: se l'audiolibro supera **200 MB** viene diviso; ogni partizione finisce a **fine capitolo** e non supera mai **300 MB**. Un capitolo più grande di 300 MB (o un file senza capitoli) si taglia ogni ~300 MB. Si dividono senza ricodificare MP3, WAV e MP4/M4A/M4B; gli altri formati (FLAC, OGG, Opus, AAC) si caricano interi (Telegram accetta fino a 2 GB per file).
+  - Su Telegram ogni partizione è un messaggio `t<id>_NNN.<ext>` e la scheda è `<id>.json` (capitoli, durate, partizioni). I file partono per primi e la scheda per ultima: un caricamento interrotto non lascia nulla.
+  - Il lettore passa da solo da un capitolo all'altro e da una partizione alla successiva (quella dopo si scarica in anticipo a metà della corrente), ricorda il punto in cui eri e ha timer, velocità e comandi nella schermata di blocco.
+- **Scarica (libri e audiolibri)**: scegli **da quale capitolo e quanti capitoli** scaricare, oppure **tutto il libro**; vedi quanti file servono e quanto spazio occupano. Per gli audiolibri si scaricano le partizioni che contengono i capitoli scelti; per i libri il testo si scarica sempre intero (pochi KB) e la scelta riguarda l'audio narrato. Si può scaricare altro in un secondo momento: sulla copertina il segno verde = tutto, ambra = in parte.
 - **Aggiungere libri**: pulsante «Aggiungi» o trascinando i file sulla pagina; avviso se il libro c'è già.
 - **Impostazioni**: tema chiaro/scuro/automatico, voce e velocità, stato Telegram, spazio usato, rimozione dei download e delle voci offline.
 - **Installabile** come app (Aggiungi a schermata Home) e utilizzabile offline per i libri scaricati.
@@ -37,3 +43,5 @@ App web in stile Storytel, in italiano: carichi libri (EPUB, TXT, HTML, Markdown
 - Se aggiorni `telegram-lib.js` o i file in `piper/` e `kokoro/`, cambia il numero della cache in `docs/sw.js` (`sb-shell-v8` → `v9`…).
 - Componenti pesanti rigenerabili da GitHub → Actions: «Crea libreria Telegram», «Prepara Piper», «Prepara Kokoro».
 - Telefono e PC hanno punti di ascolto separati (salvati nel browser). PDF non supportati.
+- Il catalogo legge fino a 10.000 messaggi del gruppo: ogni partizione audio è un messaggio, quindi con molti audiolibri da tanti piccoli file l'elenco richiede qualche secondo in più (con pochi file grandi, no).
+- Non si può ascoltare in streaming senza scaricare: ogni partizione si scarica da Telegram per intero prima di partire (max 300 MB). Per questo conviene usare «Scarica» prima di un viaggio.
