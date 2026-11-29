@@ -2,8 +2,8 @@
    - Pagine e script: prima la rete (max 4 s), poi la copia salvata.
    - File pesanti (cartelle piper/ e kokoro/, telegram-lib.js): prima la copia salvata.
    Se aggiorni telegram-lib.js o i file in piper/ o kokoro/, cambia il numero qui sotto (v9, v10…). */
-const C='sb-shell-v8';
-const CORE=['./','./index.html','./style.css','./app.js','./storage.js','./telegram.js','./telegram-config.js','./piper.js','./kokoro.js','./telegram-lib.js','./manifest.webmanifest','./icon.svg','./icon-192.png'];
+const C='sb-shell-v9';
+const CORE=['./','./index.html','./style.css','./app.js','./storage.js','./audio.js','./telegram.js','./telegram-config.js','./piper.js','./kokoro.js','./telegram-lib.js','./manifest.webmanifest','./icon.svg','./icon-192.png'];
 self.addEventListener('install',e=>{
   self.skipWaiting();
   e.waitUntil((async()=>{

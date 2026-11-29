@@ -45,7 +45,7 @@
 <header class="top">
  <div class="logo">storybooks</div>
  <div class="acts">
-  <label class="add" title="Aggiungi libri (EPUB, TXT, HTML, Markdown)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Aggiungi</span><input id="file" type="file" multiple accept=".epub,.txt,.md,.html,.htm" hidden></label>
+  <label class="add" title="Aggiungi libri (EPUB, TXT, HTML, Markdown) o audiolibri (MP3, M4B…)"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg><span>Aggiungi</span><input id="file" type="file" multiple accept=".epub,.txt,.md,.html,.htm,.mp3,.m4a,.m4b,.mp4,.aac,.wav,.flac,.ogg,.oga,.opus,.webm,.weba,audio/*" hidden></label>
   <button id="tgout" class="led" data-s="busy" title="Telegram" aria-label="Stato Telegram"><i></i></button>
  </div>
 </header>
@@ -64,6 +64,7 @@
  <button data-v="home" class="on"><svg class="ic" aria-hidden="true"><use href="#i-home"/></svg>Home</button>
  <button data-v="search"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>Cerca</button>
  <button data-v="lib"><svg class="ic" aria-hidden="true"><use href="#i-library"/></svg>Libreria</button>
+ <button data-v="ab"><svg class="ic" aria-hidden="true"><use href="#i-phones"/></svg>Audiolibri</button>
  <button data-v="set"><svg class="ic" aria-hidden="true"><use href="#i-settings"/></svg>Impostazioni</button>
 </nav>
 
@@ -92,10 +93,12 @@
 <input id="afile" type="file" accept=".mp3,audio/mpeg" multiple hidden>
 <div class="scrim" id="scrim"></div><div class="sheet" id="sheet" role="dialog"></div><div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div id="gen"><div id="gt"></div><div class="gb"><i id="gbar"></i></div><button id="gx">Annulla</button></div>
+<div id="up"><div id="ut"></div><div class="gb"><i id="ubar"></i></div><button id="ux">Annulla</button></div>
 <div id="drop"><div>Rilascia qui i libri per aggiungerli</div></div>
 
 <script src="./app.js"></script>
 <script type="module" src="./storage.js"></script>
+<script type="module" src="./audio.js"></script>
 <script type="module" src="./piper.js"></script>
 <script type="module" src="./kokoro.js"></script>
 </body></html>
