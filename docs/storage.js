@@ -266,7 +266,8 @@ async function _list({client,ent}){
   }
   for(const m of ms){
     const name=fname(m);if(!/^[bk][0-9a-z]+\.json$/i.test(name))continue;
-    const id=name.slice(0,-5),e=parseCap(m.message);
+    const id=name.slice(0,-5);if(idx.has(id))continue;   /* se per un attimo ci sono due schede, vale la più recente */
+    const e=parseCap(m.message);
     out.push({id,kind:id[0]==='k'?'ab':'book',title:e.title||id,author:e.author,added:(m.date||0)*1000,msg:m.id,cover:covs.get(id)||0,audio:auds.get(id)||null,genres:e.genres,minutes:e.minutes,synopsis:e.synopsis,lang:e.lang,size:e.size,nch:e.nch,nparts:e.nparts});
     idx.set(id,m.id);if(covs.get(id))covIdx.set(id,covs.get(id));if(auds.get(id))audIdx.set(id,auds.get(id));
   }
@@ -456,11 +457,26 @@ async function putManifest(ab){
     return msg.id;
   });
 }
-async function abortTracks(id){
+async function abortTracks(id,from=0){   /* toglie i file audio caricati (da «from» in poi: per annullare solo un'aggiunta) */
   return run(async c=>{
-    const ids=Object.values(audioOf(id));
+    const o=audioOf(id),mine=Object.keys(o).filter(k=>+k>=from),ids=mine.map(k=>o[k]);
     if(ids.length)try{await c.client.deleteMessages(c.ent,ids,{revoke:true})}catch(e){}
-    audIdx.delete(id);
+    if(from>0){const rest={...o};mine.forEach(k=>delete rest[k]);audIdx.set(id,rest)}else audIdx.delete(id);
+  });
+}
+/* aggiunta di file a un audiolibro: la scheda nuova sostituisce la vecchia */
+async function updateManifest(ab){
+  return run(async({client,tg,ent})=>{
+    const old=idx.get(ab.id),prev=readCache().find(x=>x.id===ab.id)||{};
+    const e={...prev,minutes:ab.minutes,size:ab.size,nch:ab.nch,nparts:ab.nparts};
+    const file=new File([JSON.stringify(ab.manifest)],ab.id+'.json',{type:'application/json'});
+    const msg=await tgSendFile(tg,client,ent,file,()=>{},buildCap(e));
+    idx.set(ab.id,msg.id);
+    const o=audioOf(ab.id);
+    saveCache(readCache().map(x=>x.id===ab.id?{...x,msg:msg.id,minutes:ab.minutes,size:ab.size,nch:ab.nch,nparts:ab.nparts,audio:Object.keys(o).length?o:null}:x));
+    await idbSet('book:'+ab.id,ab.manifest);
+    if(old)try{await client.deleteMessages(ent,[old],{revoke:true})}catch(x){}
+    return msg.id;
   });
 }
 /* le partizioni scaricate solo per ascoltarle (non con «Scarica») restano in memoria solo se servono: la corrente e la prossima */
@@ -846,7 +862,7 @@ async function menu(){
 }
 
 window.SBTG={cached,collections,saveCollection,deleteCollection,syncCollections:pushCols,fillMissing:cercaMancanti,list:listW,get:wrap(get),put:wrap(put),del:wrap(del),cover:wrap(cover),setMeta:wrap(setMeta),enrich:wrap(b=>applicaMeta(b,true)),isItalian,download:wrap(download),removeDownload,isDownloaded,downloadInfo,dlState,localAudio,putAudio:wrap(putAudio),getAudio:wrap(getAudio),hasAudioLocal,delAudio:wrap(delAudio),audioOf,
-  putTrack:wrap(putTrack),putManifest:wrap(putManifest),abortTracks,trimAudioCache,logout,menu};
+  putTrack:wrap(putTrack),putManifest:wrap(putManifest),updateManifest:wrap(updateManifest),abortTracks,trimAudioCache,logout,menu};
 ledUpdate();
 addEventListener('offline',ledUpdate);
 addEventListener('online',()=>{ledUpdate();if(hasSession())listW().catch(()=>{})});

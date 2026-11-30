@@ -171,3 +171,6 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .chk{width:22px;height:22px;border-radius:6px;border:2px solid var(--line);flex:none;display:flex;align-items:center;justify-content:center}
 .chk.on{background:var(--acc);border-color:var(--acc)}.sheet .chk.on{color:#fff}.chk .ic{width:14px;height:14px;stroke-width:3}
 .sheet button.it>span.chk{flex:none;width:22px}
+
+.ablist{max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:0 10px;margin:8px 0}
+.ablist .colrow:first-child{border-top:0}

@@ -150,7 +150,7 @@ function card(b,menu){
 }
 const emptyBox=()=>`<div class="empty"><b>La tua libreria è vuota</b>Carica file EPUB, TXT, HTML o Markdown: compariranno qui e potrai ascoltarli subito.<br><label class="go" style="cursor:pointer">Aggiungi libri<input type="file" multiple accept=".epub,.txt,.md,.html,.htm" hidden data-addin></label></div>`;
 const AUDIO_ACCEPT='.mp3,.m4a,.m4b,.mp4,.aac,.wav,.flac,.ogg,.oga,.opus,.webm,.weba,audio/*';
-const emptyAb=()=>`<div class="empty"><b>Nessun audiolibro</b>Carica uno o più file audio (MP3, M4A, M4B, WAV, FLAC, OGG…): un file per capitolo oppure un file unico. Sopra i 200 MB il libro viene diviso in partizioni, a fine capitolo e non oltre 300 MB.<br><label class="go" style="cursor:pointer">Aggiungi audiolibro<input type="file" multiple accept="${AUDIO_ACCEPT}" hidden data-abin></label></div>`;
+const emptyAb=()=>`<div class="empty"><b>Nessun audiolibro</b>Carica uno o più file audio (MP3, M4A, M4B, WAV, FLAC, OGG…): un file per capitolo oppure un file unico. Sopra i 200 MB il libro viene diviso in partizioni, a fine capitolo e non oltre 300 MB.<br><label class="go" style="cursor:pointer">Aggiungi file audio<input type="file" multiple accept="${AUDIO_ACCEPT}" hidden data-abin></label><label class="go alt" style="cursor:pointer">Scegli una cartella intera<input type="file" webkitdirectory hidden data-abin></label><br><small>Più file scelti insieme diventano <b>un solo audiolibro</b>, nell’ordine dei numeri nel nome o delle tracce (potrai correggerlo).</small></div>`;
 const shelf=(t,l)=>l.length?`<h2>${esc(t)}</h2><div class="shelf">${l.map(b=>card(b)).join('')}</div>`:'';
 
 /* ---------- ricerca, filtri, ordinamento ---------- */
@@ -218,7 +218,7 @@ function render(){
   }else if(view==='lib'||view==='ab'){
     const A=view==='ab';
     m.innerHTML=`<div class="libhd"><h2>${A?'Audiolibri':'La mia libreria'} <small class="mut" id="libcnt" style="font-weight:400;font-size:13px"></small></h2><select class="sel" id="sort" aria-label="Ordina per">${Object.entries(SORTS).map(([k,v])=>`<option value="${k}" ${k===sortBy?'selected':''}>${v[0]}</option>`).join('')}</select></div><div id="colsec"></div><div class="chips" id="libf"></div><div id="libres" style="margin-top:12px"></div>`;
-    if(A&&books.some(isAb))m.insertAdjacentHTML('afterbegin',`<label class="go alt" style="cursor:pointer;margin:0 0 4px">${ic('plus','sm')} Aggiungi audiolibro<input type="file" multiple accept="${AUDIO_ACCEPT}" hidden data-abin></label>`);
+    if(A&&books.some(isAb))m.insertAdjacentHTML('afterbegin',`<div class="row2" style="margin:0 0 4px"><label class="go alt" style="cursor:pointer;margin:0">${ic('plus','sm')} Aggiungi file<input type="file" multiple accept="${AUDIO_ACCEPT}" hidden data-abin></label><label class="go alt" style="cursor:pointer;margin:0">Cartella<input type="file" webkitdirectory hidden data-abin></label></div>`);
     $('#sort').onchange=e=>{sortBy=e.target.value;ls('sb_sort',sortBy);paintLib()};
     paintLib();
   }else if(view==='col'){paintCol()
@@ -592,6 +592,7 @@ function abMenu(id){
    ${item('data-a="col"','list','Aggiungi a una raccolta','Per esempio una serie')}
    ${pc>=.98?item('data-a="unfin"','back','Segna come da ascoltare'):item('data-a="fin"','check','Segna come finito')}
    ${pc>0?item('data-a="reset"','back','Azzera l’avanzamento'):''}
+   ${item('data-a="addf"','plus','Aggiungi altri file','Altri capitoli o un secondo CD: vanno in fondo')}
    ${item('data-a="dl"','down','Gestisci il download','Scegli quanti capitoli tenere sul dispositivo')}
    <h4>Zona pericolosa</h4>
    ${item('data-a="del"','trash','Elimina l’audiolibro','Lo cancella anche da Telegram','danger')}`);
@@ -604,39 +605,67 @@ function abMenu(id){
     if(a==='fin')setProgress(id,1);
     else if(a==='unfin')setProgress(id,0);
     else if(a==='reset'){if(confirm('Azzerare l’avanzamento di questo audiolibro?'))setProgress(id,null)}
+    else if(a==='addf'){abAppendId=id;$('#abadd').click()}
     else if(a==='del')removeBook(id);
   };
 }
+let abAppendId='';
+$('#abadd').onchange=e=>{const l=[...e.target.files];e.target.value='';const b=books.find(x=>x.id===abAppendId);if(b&&l.length)abImport(l,{append:b})};
 const sbAudioReady=()=>window.SBAUDIO?Promise.resolve():new Promise(r=>addEventListener('sbaudio-load',r,{once:true}));
-/* analisi dei file scelti → riepilogo con le partizioni → conferma */
-async function abImport(list){
-  const files=[...list].filter(f=>AUDIO_RE.test(f.name));
+/* Analisi dei file → ordine di lettura (modificabile) → riepilogo con le partizioni → conferma.
+   Più file scelti insieme diventano UN SOLO audiolibro, ascoltato nell'ordine mostrato.
+   Con opts.append i file si aggiungono in fondo a un audiolibro esistente. */
+async function abImport(list,opts={}){
+  const app=opts.append||null,files=[...list].filter(f=>AUDIO_RE.test(f.name));
   if(!files.length){toast('Formati audio supportati: MP3, M4A, M4B, WAV, FLAC, OGG, Opus, AAC');return}
   if(upJob){toast('C’è già un caricamento in corso');return}
   await sbAudioReady();
   sheet('<h3>Analizzo i file…</h3><p class="note" id="abp">Attendi</p>');
   let an;
-  try{an=await SBAUDIO.analyze(files,(f,n)=>{const e=$('#abp');if(e)e.textContent=Math.round(f*100)+'% · '+n})}
-  catch(e){closeSheet();toast('Analisi non riuscita: '+((e&&e.message)||e));return}
+  try{
+    if(app)await ensureChapters(app);
+    an=await SBAUDIO.analyze(files,(f,n)=>{const e=$('#abp');if(e)e.textContent=Math.round(f*100)+'% · '+n});
+  }catch(e){closeSheet();toast('Analisi non riuscita: '+((e&&e.message)||e));return}
   const issues=an.issues.map(i=>`<li>${esc(i.name)}: ${esc(i.msg)}</li>`).join('');
   if(!an.items.length){sheet(`<h3>Nessun file utilizzabile</h3><ul class="note">${issues}</ul><p class="note">Se il formato è WMA, AAX o simile, convertilo prima in MP3 o M4B.</p>`);return}
-  const plan=SBAUDIO.makePlan(an.items),s=plan.summary;
-  if(s.overLimit){sheet('<h3>File troppo grande</h3><p class="note">Un file supera 1,9 GB in un formato che non si può dividere (Telegram accetta fino a 2 GB per file). Convertilo in M4B o MP3 e riprova.</p>');return}
-  const dup=books.some(x=>isAb(x)&&nrm(x.title)===nrm(an.title));
-  sheet(`<h3>Nuovo audiolibro</h3>
-   <label class="fld">Titolo<input id="abt" value="${esc(an.title)}"></label>
-   <label class="fld">Autore<input id="aba" value="${esc(an.author)}"></label>
-   <div class="sum"><b>${an.items.length} ${an.items.length===1?'file':'file'}</b> · ${fmtDur(Math.max(1,Math.round(an.dur/60)))} · ${fmtMB(an.size)}<br>${s.groups>1?`Sarà diviso in <b>${s.groups} partizioni</b>, a fine capitolo e di massimo 300 MB ciascuna.`:'Nessuna divisione necessaria: sotto i 200 MB.'}${plan.notes.map(n=>'<br>'+esc(n)).join('')}</div>
-   ${issues?`<p class="note">File ignorati:</p><ul class="note">${issues}</ul>`:''}
-   ${dup?'<p class="note">Nella libreria c’è già un audiolibro con questo titolo.</p>':''}
-   <button class="go" id="abgo">Carica su Telegram</button>`);
-  $('#abgo').onclick=()=>{const t=$('#abt').value.trim()||an.title,a=$('#aba').value.trim();closeSheet();abUpload(an,plan,t,a)};
+  let items=an.items,mode=an.mode,title=an.title,author=an.author,plan=SBAUDIO.makePlan(items);
+  if(plan.summary.overLimit){sheet('<h3>File troppo grande</h3><p class="note">Un file supera 1,9 GB in un formato che non si può dividere (Telegram accetta fino a 2 GB per file). Convertilo in M4B o MP3 e riprova.</p>');return}
+  const draw=()=>{
+    const s=plan.summary,tot=items.reduce((a,i)=>a+i.size,0),dur=items.reduce((a,i)=>a+i.dur,0),many=items.length>1;
+    const dup=!app&&books.some(x=>isAb(x)&&nrm(x.title)===nrm(title));
+    const rows=items.map((it,i)=>`<div class="colrow"><span class="num">${i+1}</span><div class="t"><b>${esc(it.title||it.name)}</b><small>${esc(it.name)} · ${fmtClock(it.dur)} · ${fmtMB(it.size)}</small></div><span class="mv"><button data-abmv="up" data-i="${i}" aria-label="Sposta su" ${i===0?'disabled':''}>↑</button><button data-abmv="down" data-i="${i}" aria-label="Sposta giù" ${i===items.length-1?'disabled':''}>↓</button></span></div>`).join('');
+    sheet(`<h3>${app?'Aggiungi a «'+esc(app.title)+'»':'Nuovo audiolibro'}</h3>
+     ${app?'':`<label class="fld">Titolo<input id="abt" value="${esc(title)}"></label><label class="fld">Autore<input id="aba" value="${esc(author)}"></label>`}
+     <div class="sum"><b>${items.length} file</b> · ${fmtDur(Math.max(1,Math.round(dur/60)))} · ${fmtMB(tot)}<br>${many?(app?'Vanno in fondo all’audiolibro, nell’ordine qui sotto.':'Diventano <b>un unico audiolibro</b>, ascoltato nell’ordine qui sotto.')+'<br>':''}${s.groups>1?`Sarà diviso in <b>${s.groups} partizioni</b>, a fine capitolo e di massimo 300 MB ciascuna.`:'Nessuna divisione necessaria: sotto i 200 MB.'}${plan.notes.map(n=>'<br>'+esc(n)).join('')}</div>
+     ${many?`<div class="chips"><button class="chip ${mode==='name'?'on':''}" data-abo="name">Ordina per nome</button>${an.hasTags?`<button class="chip ${mode==='tag'?'on':''}" data-abo="tag">Per numero di traccia</button>`:''}</div><div class="ablist">${rows}</div><p class="note">Controlla l’ordine di ascolto: con ↑ ↓ puoi correggerlo prima di caricare.</p>`:''}
+     ${issues?`<p class="note">File ignorati:</p><ul class="note">${issues}</ul>`:''}
+     ${dup?'<p class="note">Nella libreria c’è già un audiolibro con questo titolo.</p>':''}
+     <button class="go" id="abgo">${app?'Aggiungi e carica':'Carica su Telegram'}</button>`);
+  };
+  draw();
+  const grab=()=>{const t=$('#abt'),a=$('#aba');if(t)title=t.value;if(a)author=a.value};
+  $('#sheet').oninput=e=>{if(e.target.id==='abt'||e.target.id==='aba')grab()};
+  $('#sheet').onclick=e=>{
+    const o=e.target.closest('[data-abo]');
+    if(o){grab();mode=o.dataset.abo;items=SBAUDIO.sortItems(items,mode);plan=SBAUDIO.makePlan(items);draw();return}
+    const m=e.target.closest('[data-abmv]');
+    if(m){
+      grab();const i=+m.dataset.i,j=m.dataset.abmv==='up'?i-1:i+1;if(j<0||j>=items.length)return;
+      const a=[...items];[a[i],a[j]]=[a[j],a[i]];items=a;mode='manual';plan=SBAUDIO.makePlan(items);
+      const sc=($('#sheet .ablist')||{}).scrollTop||0;draw();const l=$('#sheet .ablist');if(l)l.scrollTop=sc;return;
+    }
+    if(e.target.closest('#abgo')){grab();closeSheet();abUpload({...an,items},plan,(title||'').trim()||an.title,(author||'').trim(),false,app)}
+  };
 }
-/* i file audio partono per primi, la scheda per ultima: un caricamento interrotto non lascia nulla in libreria */
-async function abUpload(an,plan,title,author,tried){
+/* i file audio partono per primi, la scheda per ultima: un caricamento interrotto non lascia nulla in libreria.
+   Con «app» (audiolibro esistente) i file nuovi continuano la numerazione e la scheda viene sostituita. */
+async function abUpload(an,plan,title,author,tried,app){
   if(upJob)return;
-  const MB=1048576,id='k'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),N=plan.parts.length;
-  const job=upJob={stop:false},manifest={v:1,kind:'ab',title,author,parts:[],chapters:[],dur:0,size:0};
+  const MB=1048576,N=plan.parts.length,id=app?app.id:'k'+Date.now().toString(36)+Math.random().toString(36).slice(2,5);
+  const n0=app?app.parts.length:0,g0=app?Math.max(0,...app.parts.map(p=>p.g||0)):0;
+  const job=upJob={stop:false};
+  const manifest=app?{v:1,kind:'ab',title:app.title,author:app.author||'',parts:[...app.parts],chapters:app.chapters.map(c=>({t:c.t,i:c.part,s:c.s,e:c.e})),dur:0,size:0}
+                    :{v:1,kind:'ab',title,author,parts:[],chapters:[],dur:0,size:0};
   let done=0,sent=0,wl=null;
   jobShow('Preparo il caricamento…',0,()=>{job.stop=true;jobShow('Mi fermo dopo il file in corso…')});
   try{
@@ -646,16 +675,23 @@ async function abUpload(an,plan,title,author,tried){
       if(job.stop)throw new Error('Annullato');
       jobShow(`Preparo il file ${i+1} di ${N}…`,done/plan.total);
       let built;try{built=await plan.parts[i].build()}catch(e){e.splitFail=true;throw e}
-      const P=plan.parts[i],name='t'+id+'_'+String(i+1).padStart(3,'0')+'.'+P.ext;
+      const P=plan.parts[i],k=n0+i,name='t'+id+'_'+String(k+1).padStart(3,'0')+'.'+P.ext;
       const file=new File([built.data],name,{type:P.mime}),base=done;
-      await SBTG.putTrack(id,i,file,p=>jobShow(`Carico il file ${i+1} di ${N} · ${Math.round(p*100)}%`,(base+p*file.size)/plan.total),'Audiolibro · '+title.slice(0,100)+' · parte '+(i+1)+'/'+N);
+      await SBTG.putTrack(id,k,file,p=>jobShow(`Carico il file ${i+1} di ${N} · ${Math.round(p*100)}%`,(base+p*file.size)/plan.total),'Audiolibro · '+manifest.title.slice(0,100)+' · parte '+(k+1)+'/'+(n0+N));
       sent++;done+=file.size;
-      manifest.parts.push({n:i,name,ext:P.ext,mime:P.mime,size:file.size,dur:built.dur,g:plan.groups[i]});
-      built.chapters.forEach(c=>manifest.chapters.push({t:c.t,i,s:c.s,e:c.e}));
+      manifest.parts.push({n:k,name,ext:P.ext,mime:P.mime,size:file.size,dur:built.dur,g:g0+plan.groups[i]});
+      built.chapters.forEach(c=>manifest.chapters.push({t:c.t,i:k,s:c.s,e:c.e}));
     }
     manifest.dur=manifest.parts.reduce((a,p)=>a+p.dur,0);manifest.size=manifest.parts.reduce((a,p)=>a+p.size,0);
     jobShow('Salvo la scheda…',1);
-    const entry={id,title,author,added:Date.now(),minutes:Math.max(1,Math.round(manifest.dur/60)),lang:'it',size:Math.round(manifest.size/MB),nch:manifest.chapters.length,nparts:manifest.parts.length,manifest};
+    const entry={id,title:manifest.title,author:manifest.author,added:Date.now(),minutes:Math.max(1,Math.round(manifest.dur/60)),lang:'it',size:Math.round(manifest.size/MB),nch:manifest.chapters.length,nparts:manifest.parts.length,manifest};
+    if(app){
+      await SBTG.updateManifest(entry);
+      Object.assign(app,{minutes:entry.minutes,size:entry.size,nch:entry.nch,nparts:entry.nparts,audio:SBTG.audioOf(id)});
+      applyManifest(app,manifest);aBlobs.clear();refresh();jobHide();
+      toast('Aggiunti '+N+(N===1?' file':' file')+' a «'+app.title+'»');
+      return;
+    }
     await SBTG.putManifest(entry);
     const b={id,kind:'ab',title,author,added:entry.added,msg:0,cover:0,audio:SBTG.audioOf(id),genres:[],minutes:entry.minutes,synopsis:'',lang:'it',size:entry.size,nch:entry.nch,nparts:entry.nparts};
     applyManifest(b,manifest);books.push(b);
@@ -665,10 +701,10 @@ async function abUpload(an,plan,title,author,tried){
     try{const r=await SBTG.cover({id,title,author,lang:'it'},an.cover),src=r&&r.src;toast((src?(src==='epub'?'Copertina presa dal file':'Copertina trovata su '+src):'Nessuna copertina trovata')+(r&&r.meta?' · trama e genere aggiunti':''));refresh()}
     catch(e){toast('Audiolibro aggiunto, copertina non salvata: '+((e&&e.message)||e))}
   }catch(e){
-    if(sent)try{await SBTG.abortTracks(id)}catch(x){}
+    if(sent)try{await SBTG.abortTracks(id,n0)}catch(x){}
     if(e&&e.splitFail&&!sent&&!tried){
       upJob=null;jobHide();
-      if(confirm('La divisione del file non è riuscita. Lo carico intero, senza dividerlo?')){abUpload(an,SBAUDIO.makePlan(an.items,{noSplit:true}),title,author,true);return}
+      if(confirm('La divisione del file non è riuscita. Lo carico intero, senza dividerlo?')){abUpload(an,SBAUDIO.makePlan(an.items,{noSplit:true}),title,author,true,app);return}
       toast('Caricamento annullato');return;
     }
     toast(job.stop||/Annullato/.test((e&&e.message)||'')?'Caricamento annullato: i file già inviati sono stati rimossi':'Caricamento non riuscito: '+((e&&e.message)||e));
