@@ -148,3 +148,26 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 #drop.on{display:flex}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 @media(min-width:700px){.card{flex-basis:150px}.grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}}
+
+/* ---- raccolte ---- */
+.hd2{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.collage{aspect-ratio:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:2px;border-radius:10px;overflow:hidden;background:var(--line);width:100%}
+.collage .cv{border-radius:0;padding:4px;aspect-ratio:auto;min-height:0}
+.collage .cv b{font-size:9px;line-height:1.1}.collage .cv i{display:none}
+.collage.n2{grid-template-rows:1fr}.collage.n3 .cv:first-child{grid-row:span 2}
+.bdg.cnt{background:#222;font-size:11px;font-weight:700;right:6px;bottom:6px}
+.colhd{display:flex;justify-content:space-between;align-items:center;margin:4px 0 10px}
+.colbig{width:min(58vw,250px);margin:0 auto 12px}.colbig .cv,.colbig .collage{box-shadow:var(--sh)}
+.coltitle{font-size:22px;text-align:center;margin:0 0 4px}
+.collist{margin-top:6px}
+.colrow{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+.colrow .num{flex:none;width:22px;text-align:center;color:var(--mut);font-size:13px}
+.colrow .cvw.sm{flex:none;width:54px;cursor:pointer}.colrow .cv{padding:4px;border-radius:7px}.colrow .cv b{font-size:7px}.colrow .cv i{display:none}
+.colrow .t{flex:1;min-width:0;cursor:pointer}.colrow .t b{display:block;font-size:14px;line-height:1.25}.colrow .t small{color:var(--mut)}
+.colrow.miss{opacity:.6}
+.mv{display:flex;gap:4px;flex:none}.mv button{width:36px;height:36px;border-radius:50%;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:16px}.mv button:disabled{opacity:.35}
+.pkbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:10px 0 4px}
+#sheet input[type=search]{margin-top:2px}
+.chk{width:22px;height:22px;border-radius:6px;border:2px solid var(--line);flex:none;display:flex;align-items:center;justify-content:center}
+.chk.on{background:var(--acc);border-color:var(--acc)}.sheet .chk.on{color:#fff}.chk .ic{width:14px;height:14px;stroke-width:3}
+.sheet button.it>span.chk{flex:none;width:22px}

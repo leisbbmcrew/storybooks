@@ -138,11 +138,14 @@ const readCache=()=>{try{return JSON.parse(localStorage.getItem('sb_cat')||'[]')
 /* Didascalia del messaggio del libro: titolo, autore e, se note, genere, durata e trama (una riga ciascuno). Limite Telegram: 1024 caratteri. */
 const CAPMAX=1000;
 function parseCap(text){
-  const L=String(text||'').split('\n'),e={title:L[0]||'',author:L[1]||'',genres:[],minutes:0,synopsis:'',lang:''};
+  const L=String(text||'').split('\n'),e={title:L[0]||'',author:L[1]||'',genres:[],minutes:0,synopsis:'',lang:'',size:0,nch:0,nparts:0};
   for(const l of L.slice(2)){
     if(l.startsWith('g:'))e.genres=l.slice(2).split(',').map(x=>x.trim()).filter(Boolean);
     else if(l.startsWith('m:'))e.minutes=+l.slice(2)||0;
     else if(l.startsWith('l:'))e.lang=l.slice(2).trim();
+    else if(l.startsWith('z:'))e.size=+l.slice(2)||0;
+    else if(l.startsWith('k:'))e.nch=+l.slice(2)||0;
+    else if(l.startsWith('p:'))e.nparts=+l.slice(2)||0;
     else if(l.startsWith('s:'))e.synopsis=l.slice(2).trim();
   }
   return e;
@@ -153,6 +156,9 @@ function buildCap(e){
   if((e.genres||[]).length)cap+='\ng:'+e.genres.join(', ').slice(0,90);
   if(e.minutes)cap+='\nm:'+Math.round(e.minutes);
   if(e.lang==='en')cap+='\nl:en';
+  if(e.size)cap+='\nz:'+Math.round(e.size);
+  if(e.nch)cap+='\nk:'+Math.round(e.nch);
+  if(e.nparts)cap+='\np:'+Math.round(e.nparts);
   const room=CAPMAX-cap.length-3;
   if(e.synopsis&&room>60){
     let t=o1(e.synopsis);
@@ -167,19 +173,101 @@ function cached(){
   catch(e){return[]}
 }
 const annuncia=l=>window.dispatchEvent(new CustomEvent('sbtg-catalog',{detail:l}));
+
+/* ---------- raccolte ----------
+   Una raccolta (serie, es. «Harry Potter») raggruppa e ordina libri e audiolibri. Su Telegram è un piccolo file
+   r<id>.json con nome ed elenco ordinato degli id; si trova uguale su ogni dispositivo. Le modifiche valgono subito sul
+   dispositivo e vengono inviate appena c'è internet (anche se le fai offline): il messaggio nuovo sostituisce il vecchio. */
+const COLS='sb_cols',DIRTY='sb_cols_dirty',DELS='sb_cols_del';
+const jget=(k,d)=>{try{return JSON.parse(localStorage.getItem(k)||'null')||d}catch(e){return d}};
+const jset=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+const readCols=()=>jget(COLS,[]);
+const colsAnn=l=>window.dispatchEvent(new CustomEvent('sbtg-collections',{detail:l}));
+const saveCols=l=>{jset(COLS,l)};
+const readIds=k=>jget(k,[]);
+const collections=()=>readCols();
+let colTimer=0,colPush=0;
+const schedulePush=()=>{clearTimeout(colTimer);colTimer=setTimeout(pushCols,1200)};
+function saveCollection(col){
+  const l=readCols();let c=col.id&&l.find(x=>x.id===col.id);
+  if(!c){c={id:'r'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),added:Date.now(),msg:0,v:0};l.push(c)}
+  c.name=String(col.name||'').replace(/\s+/g,' ').trim()||'Raccolta';
+  c.items=[...new Set(col.items||[])];c.v=(c.v||0)+1;
+  saveCols(l);jset(DIRTY,[...new Set([...readIds(DIRTY),c.id])]);colsAnn(l);schedulePush();
+  return c.id;
+}
+function deleteCollection(id){
+  const l=readCols(),c=l.find(x=>x.id===id);if(!c)return;
+  const rest=l.filter(x=>x.id!==id);saveCols(rest);
+  jset(DIRTY,readIds(DIRTY).filter(x=>x!==id));
+  if(c.msg)jset(DELS,[...readIds(DELS),{id,msg:c.msg}]);
+  colsAnn(rest);schedulePush();
+}
+/* un libro eliminato esce da tutte le raccolte */
+function colsWithout(bookId){
+  const l=readCols();let ch=false;const dirty=new Set(readIds(DIRTY));
+  for(const c of l)if(c.items.includes(bookId)){c.items=c.items.filter(x=>x!==bookId);c.v=(c.v||0)+1;dirty.add(c.id);ch=true}
+  if(ch){saveCols(l);jset(DIRTY,[...dirty]);colsAnn(l);schedulePush()}
+}
+/* invia a Telegram le raccolte modificate (e cancella quelle eliminate); se qualcosa va storto riprova al prossimo giro */
+async function pushCols(){
+  if(colPush||!navigator.onLine)return;
+  if(!readIds(DIRTY).length&&!readIds(DELS).length)return;
+  colPush=1;
+  try{
+    await run(async({client,tg,ent})=>{
+      for(let guard=0;guard<100;guard++){
+        const id=readIds(DIRTY)[0];if(!id)break;
+        const c=readCols().find(x=>x.id===id);
+        if(!c){jset(DIRTY,readIds(DIRTY).filter(x=>x!==id));continue}
+        const sentV=c.v||0,old=c.msg;
+        const file=new File([JSON.stringify({v:1,name:c.name,items:c.items})],c.id+'.json',{type:'application/json'});
+        const msg=await tgSendFile(tg,client,ent,file,()=>{},one(c.name).slice(0,180)+'\nn:'+c.items.length);
+        const cols=readCols(),now=cols.find(x=>x.id===id);
+        if(now){now.msg=msg.id;saveCols(cols);if((now.v||0)===sentV)jset(DIRTY,readIds(DIRTY).filter(x=>x!==id))}   /* se nel frattempo c'è stata un'altra modifica, resta da inviare */
+        if(old)try{await client.deleteMessages(ent,[old],{revoke:true})}catch(e){}
+      }
+      const dels=readIds(DELS);
+      for(const d of dels)try{if(d.msg)await client.deleteMessages(ent,[d.msg],{revoke:true})}catch(e){}
+      jset(DELS,readIds(DELS).filter(x=>!dels.some(d=>d.id===x.id&&d.msg===x.msg)));
+    });
+  }catch(e){console.warn('Raccolte: invio rimandato:',(e&&e.message)||e)}
+  finally{colPush=0}
+}
+/* dall'elenco dei messaggi: si scarica il file di una raccolta solo se è cambiato (o non c'è ancora sul dispositivo) */
+async function syncCols(client,colMsgs){
+  const local=readCols(),dirty=new Set(readIds(DIRTY)),dels=readIds(DELS).map(x=>x.id),out=[];
+  for(const [id,m] of colMsgs){
+    if(dels.includes(id))continue;
+    const l=local.find(x=>x.id===id);
+    if(l&&dirty.has(id)){out.push({...l,msg:m.id});continue}          /* modifiche locali ancora da inviare: vincono */
+    if(l&&l.msg===m.id){out.push(l);continue}
+    try{
+      const buf=await withTimeout(client.downloadMedia(m,{}),60000,'TIMEOUT_DOWNLOAD');
+      const j=JSON.parse(new TextDecoder().decode(buf));
+      out.push({id,name:j.name||'Raccolta',items:Array.isArray(j.items)?j.items:[],added:(m.date||0)*1000,msg:m.id,v:0});
+    }catch(e){if(l)out.push({...l,msg:m.id})}
+  }
+  for(const l of local)if(dirty.has(l.id)&&!colMsgs.has(l.id)&&!dels.includes(l.id))out.push(l);   /* creata offline, non ancora su Telegram */
+  out.sort((a,b)=>(a.added||0)-(b.added||0));
+  saveCols(out);colsAnn(out);queueMicrotask(pushCols);
+}
 async function _list({client,ent}){
-  const ms=await withTimeout(client.getMessages(ent,{limit:3000}),90000,'TIMEOUT_LIST');
-  const out=[],covs=new Map(),auds=new Map();idx.clear();covIdx.clear();audIdx.clear();
+  const ms=await withTimeout(client.getMessages(ent,{limit:10000}),180000,'TIMEOUT_LIST');
+  const out=[],covs=new Map(),auds=new Map(),colMsgs=new Map();idx.clear();covIdx.clear();audIdx.clear();
   for(const m of ms){
-    const n=fname(m),mc=/^c(b[0-9a-z]+)\.jpg$/i.exec(n);
+    const n=fname(m),mc=/^c([bk][0-9a-z]+)\.jpg$/i.exec(n),mr=/^(r[0-9a-z]+)\.json$/i.exec(n);
+    if(mr&&!colMsgs.has(mr[1]))colMsgs.set(mr[1],m);                              /* raccolta: il messaggio più recente vince */
     if(mc&&!covs.has(mc[1]))covs.set(mc[1],m.id);                                /* il più recente vince */
     const ma=/^a(b[0-9a-z]+)_(\d{3})\.mp3$/i.exec(n);
     if(ma){const o=auds.get(ma[1])||{};if(!o[+ma[2]-1])o[+ma[2]-1]=m.id;auds.set(ma[1],o)}   /* audio narrato: capitolo = numero nel nome */
+    const mt=/^t(k[0-9a-z]+)_(\d{3})\.[a-z0-9]+$/i.exec(n);
+    if(mt){const o=auds.get(mt[1])||{};if(!o[+mt[2]-1])o[+mt[2]-1]=m.id;auds.set(mt[1],o)}   /* audiolibro: partizione = numero nel nome */
   }
   for(const m of ms){
-    const name=fname(m);if(!/^b[0-9a-z]+\.json$/i.test(name))continue;
+    const name=fname(m);if(!/^[bk][0-9a-z]+\.json$/i.test(name))continue;
     const id=name.slice(0,-5),e=parseCap(m.message);
-    out.push({id,title:e.title||id,author:e.author,added:(m.date||0)*1000,msg:m.id,cover:covs.get(id)||0,audio:auds.get(id)||null,genres:e.genres,minutes:e.minutes,synopsis:e.synopsis,lang:e.lang});
+    out.push({id,kind:id[0]==='k'?'ab':'book',title:e.title||id,author:e.author,added:(m.date||0)*1000,msg:m.id,cover:covs.get(id)||0,audio:auds.get(id)||null,genres:e.genres,minutes:e.minutes,synopsis:e.synopsis,lang:e.lang,size:e.size,nch:e.nch,nparts:e.nparts});
     idx.set(id,m.id);if(covs.get(id))covIdx.set(id,covs.get(id));if(auds.get(id))audIdx.set(id,auds.get(id));
   }
   const ml=metaLocalGet();
@@ -189,7 +277,9 @@ async function _list({client,ent}){
     if(!e.minutes&&l.minutes)e.minutes=l.minutes;
     if(l.synopsis&&(!e.synopsis||(!isItalian(e.synopsis)&&isItalian(l.synopsis))))e.synopsis=l.synopsis;
   }
-  saveCache(out);annuncia(out);queueMicrotask(()=>{heal(out);sweep(out)});return out;
+  saveCache(out);annuncia(out);
+  try{await syncCols(client,colMsgs)}catch(e){console.warn('Raccolte:',(e&&e.message)||e)}
+  queueMicrotask(()=>{heal(out);sweep(out)});return out;
 }
 const healed=new Set();
 /* riscrive nella didascalia le schede che esistono solo sul dispositivo (una prova per libro a ogni avvio) */
@@ -246,7 +336,7 @@ async function put(b,onProgress){
     const caption=buildCap(b);
     const msg=await tgSendFile(tg,client,ent,file,p=>{if(onProgress)onProgress(typeof p==='number'?p:0)},caption);
     idx.set(b.id,msg.id);
-    const l=readCache().filter(x=>x.id!==b.id);l.push({id:b.id,title:b.title,author:b.author||'',added:b.added,msg:msg.id,cover:0,audio:null,genres:b.genres||[],minutes:b.minutes||0,synopsis:b.synopsis||'',lang:b.lang||''});saveCache(l);
+    const l=readCache().filter(x=>x.id!==b.id);l.push({id:b.id,kind:'book',title:b.title,author:b.author||'',added:b.added,msg:msg.id,cover:0,audio:null,genres:b.genres||[],minutes:b.minutes||0,synopsis:b.synopsis||'',lang:b.lang||''});saveCache(l);
   });
 }
 async function del(id){
@@ -257,12 +347,13 @@ async function del(id){
     idx.delete(id);covIdx.delete(id);saveCache(readCache().filter(x=>x.id!==id));
     idbDel(id);if(urls[id]){URL.revokeObjectURL(urls[id]);delete urls[id]}
     idbDel('book:'+id);{const d=dlGet();delete d[id];dlSet(d)}
-    for(const n of Object.keys(audIdx.get(id)||{}))idbDel('aud:'+id+':'+n);audIdx.delete(id);
+    await idbDelPrefix('aud:'+id+':');audIdx.delete(id);
+    colsWithout(id);
   });
 }
 async function logout(){
   try{const {client,tg}=await withTimeout(tgClient(),15000,'TIMEOUT');await withTimeout(client.invoke(new tg.Api.auth.LogOut()),10000,'TIMEOUT')}catch(e){}
-  clearSession();try{localStorage.removeItem('sb_cat');localStorage.removeItem('sb_cov_try');indexedDB.deleteDatabase('sb_cov')}catch(e){}
+  clearSession();try{localStorage.removeItem('sb_cat');localStorage.removeItem(COLS);localStorage.removeItem(DIRTY);localStorage.removeItem(DELS);localStorage.removeItem('sb_cov_try');indexedDB.deleteDatabase('sb_cov')}catch(e){}
   tgReset();location.reload();
 }
 
@@ -284,8 +375,19 @@ async function putAudio(id,n,file,onProgress,title){
     setAudioCache(id,o);
   });
 }
-async function getAudio(id,n,onProgress){
-  const k='aud:'+id+':'+n,hit=await idbGet(k);
+/* Ogni file audio si salva nel browser a segmenti da ~8 MB (con un indice finale): un'interruzione non lascia file
+   a metà e un audiolibro da 300 MB non passa mai tutto dalla memoria. Chi legge riassembla i segmenti. */
+const MB=1048576,audKey=(id,n)=>'aud:'+id+':'+n;
+async function audioBlob(id,n){
+  const m=await idbGet(audKey(id,n));
+  if(!m)return null;
+  if(m instanceof Blob)return m;                       /* formato vecchio: un solo file */
+  if(m&&m.segs){const parts=[];for(let i=0;i<m.segs;i++){const x=await idbGet(audKey(id,n)+'#'+i);if(!x)return null;parts.push(x)}return new Blob(parts,{type:m.type||'audio/mpeg'})}
+  return null;
+}
+const delAudioLocal=async(id,n)=>{await idbDel(audKey(id,n));await idbDelPrefix(audKey(id,n)+'#')};
+async function getAudio(id,n,onProgress,signal){
+  const hit=await audioBlob(id,n);
   if(hit)return hit;
   if(!navigator.onLine)throw new Error(OFFLINE_MSG);
   return run(async c=>{
@@ -294,20 +396,78 @@ async function getAudio(id,n,onProgress){
     if(!mid)throw new Error('Audio non trovato');
     const [m]=await c.client.getMessages(c.ent,{ids:[mid]});
     if(!m)throw new Error('Audio non trovato');
-    const buf=await withTimeout(c.client.downloadMedia(m,{progressCallback:onProgress&&((d,t)=>{const x=Number(d)/Number(t);if(isFinite(x))onProgress(Math.min(1,x))})}),900000,'TIMEOUT_DOWNLOAD');
-    const bl=new Blob([buf],{type:'audio/mpeg'});
-    await idbSet(k,bl);return bl;
+    const mime=(m.file&&m.file.mimeType)||'audio/mpeg',total=Number((m.file&&m.file.size)||0),key=audKey(id,n);
+    await delAudioLocal(id,n);                           /* parte rimasta a metà da un tentativo precedente */
+    let buf=[],bl=0,k=0,got=0;
+    const flush=async()=>{if(bl){await idbPut(key+'#'+k++,new Blob(buf,{type:mime}));buf=[];bl=0}};
+    try{
+      const it=c.client.iterDownload({file:m.media,requestSize:512*1024})[Symbol.asyncIterator]();
+      for(;;){
+        if(signal&&signal.aborted)throw new Error('Annullato');
+        const r=await withTimeout(it.next(),90000,'TIMEOUT_DOWNLOAD');
+        if(r.done)break;
+        const u=new Uint8Array(r.value);buf.push(u);bl+=u.length;got+=u.length;
+        if(onProgress&&total)onProgress(Math.min(1,got/total));
+        if(bl>=8*MB)await flush();
+      }
+      await flush();
+      if(!got)throw new Error('Audio vuoto');
+    }catch(e){
+      await idbDelPrefix(key+'#');
+      if(got===0&&!(signal&&signal.aborted)&&!/TIMEOUT|Annullato|Quota|Spazio/i.test((e&&e.message)||'')){   /* ripiego: scaricamento in un colpo solo */
+        const all=await withTimeout(c.client.downloadMedia(m,{progressCallback:onProgress&&((d,t)=>{const x=Number(d)/Number(t);if(isFinite(x))onProgress(Math.min(1,x))})}),900000,'TIMEOUT_DOWNLOAD');
+        await idbPut(key+'#0',new Blob([all],{type:mime}));k=1;got=all.length;
+      }else throw e;
+    }
+    await idbPut(key,{v:2,segs:k,size:got,type:mime});
+    return audioBlob(id,n);
   });
 }
-async function hasAudioLocal(id,n){return !!(await idbGet('aud:'+id+':'+n))}
+async function hasAudioLocal(id,n){return !!(await idbGet(audKey(id,n)))}
 async function delAudio(id){
   return run(async c=>{
     if(!idx.has(id))await _list(c);
     const o=audioOf(id),ids=Object.values(o);
     if(ids.length)await c.client.deleteMessages(c.ent,ids,{revoke:true});
-    for(const n of Object.keys(o))idbDel('aud:'+id+':'+n);
+    await idbDelPrefix('aud:'+id+':');
     audIdx.delete(id);setAudioCache(id,{});
   });
+}
+
+/* ---------- audiolibri ----------
+   Un audiolibro (id «k…») = una scheda <id>.json (titolo, capitoli, partizioni) + uno o più file audio t<id>_<NNN>.<ext>,
+   uno per partizione. I file audio si caricano per primi e la scheda per ultima: un caricamento interrotto non compare in libreria. */
+async function putTrack(id,n,file,onProgress,caption){
+  return run(async({client,tg,ent})=>{
+    const msg=await tgSendFile(tg,client,ent,file,p=>{if(onProgress)onProgress(typeof p==='number'?p:0)},caption);
+    const o={...audioOf(id)};o[n]=msg.id;audIdx.set(id,o);
+    return msg.id;
+  });
+}
+async function putManifest(ab){
+  return run(async({client,tg,ent})=>{
+    const file=new File([JSON.stringify(ab.manifest)],ab.id+'.json',{type:'application/json'});
+    const msg=await tgSendFile(tg,client,ent,file,()=>{},buildCap(ab));
+    idx.set(ab.id,msg.id);
+    const o=audioOf(ab.id),l=readCache().filter(x=>x.id!==ab.id);
+    l.push({id:ab.id,kind:'ab',title:ab.title,author:ab.author||'',added:ab.added,msg:msg.id,cover:0,audio:Object.keys(o).length?o:null,genres:ab.genres||[],minutes:ab.minutes||0,synopsis:'',lang:ab.lang||'',size:ab.size||0,nch:ab.nch||0,nparts:ab.nparts||0});
+    saveCache(l);
+    await idbSet('book:'+ab.id,ab.manifest);              /* chi l'ha caricato ha già la scheda sul dispositivo */
+    return msg.id;
+  });
+}
+async function abortTracks(id){
+  return run(async c=>{
+    const ids=Object.values(audioOf(id));
+    if(ids.length)try{await c.client.deleteMessages(c.ent,ids,{revoke:true})}catch(e){}
+    audIdx.delete(id);
+  });
+}
+/* le partizioni scaricate solo per ascoltarle (non con «Scarica») restano in memoria solo se servono: la corrente e la prossima */
+async function trimAudioCache(id,keep){
+  const reg=new Set(localAudio(id));
+  for(const k of Object.keys(audioOf(id)).map(Number))
+    if(!reg.has(k)&&!keep.includes(k)&&await idbGet(audKey(id,k)))await delAudioLocal(id,k);
 }
 
 /* ---------- download per l'uso offline ----------
@@ -317,29 +477,55 @@ const dlGet=()=>{try{return JSON.parse(localStorage.getItem('sb_dl')||'{}')}catc
 const dlSet=o=>{try{localStorage.setItem('sb_dl',JSON.stringify(o))}catch(e){}};
 const isDownloaded=id=>!!dlGet()[id];
 const downloadInfo=id=>dlGet()[id]||null;
-async function download(id,onProgress){
+const localAudio=id=>{const d=dlGet()[id];return d&&Array.isArray(d.audio)?d.audio:[]};
+/* 'none' = niente sul dispositivo, 'part' = solo una parte dei capitoli/partizioni, 'full' = tutto */
+function dlState(id){
+  const d=dlGet()[id];if(!d)return 'none';
+  const avail=Object.keys(audioOf(id)).length,have=Array.isArray(d.audio)?d.audio.length:(+d.audio||0);
+  return have>=avail&&(avail>0||id[0]!=='k')?'full':'part';
+}
+/* opts.audio: 'all' (default) oppure elenco degli indici (capitoli per i libri, partizioni per gli audiolibri) da scaricare.
+   Il testo del libro (o la scheda dell'audiolibro) si scarica sempre: pesa poco. */
+async function download(id,onProgress,opts={}){
   if(!navigator.onLine)throw new Error('Sei offline: serve internet per scaricare il libro');
-  const aud=Object.keys(audioOf(id)),total=1+aud.length;let done=0;
+  const avail=Object.keys(audioOf(id)).map(Number).sort((a,b)=>a-b);
+  const want=opts.audio==null||opts.audio==='all'?avail:avail.filter(n=>opts.audio.includes(n));
+  const todo=[];for(const n of want)if(!(await hasAudioLocal(id,n)))todo.push(n);
+  const total=1+todo.length;let done=0;
   const rep=f=>{if(onProgress)onProgress(Math.min(1,(done+f)/total))};
-  rep(0);
+  rep(0);if(opts.onStep)opts.onStep(0,todo.length);
   let bk=await idbGet('book:'+id);
   if(!bk){bk=await getRemote(id,rep);await idbSet('book:'+id,bk)}
   done=1;rep(0);
+  for(const n of todo){
+    if(opts.onStep)opts.onStep(done-1,todo.length,n);
+    await getAudio(id,n,rep,opts.signal);done++;rep(0);
+    const d=dlGet(),have=new Set(Array.isArray(d[id]&&d[id].audio)?d[id].audio:[]);have.add(n);   /* si registra a ogni pezzo: un'interruzione non perde il lavoro fatto */
+    d[id]={at:Date.now(),bytes:(d[id]&&d[id].bytes)||0,audio:[...have].sort((a,b)=>a-b),total:avail.length};dlSet(d);
+  }
+  const d=dlGet(),old=d[id],have=new Set(Array.isArray(old&&old.audio)?old.audio:(old&&+old.audio?avail:[]));
+  want.forEach(n=>have.add(n));
   let bytes=JSON.stringify(bk).length;
-  for(const n of aud){const bl=await getAudio(id,n,rep);bytes+=bl.size;done++;rep(0)}
-  const d=dlGet();d[id]={at:Date.now(),bytes,audio:aud.length};dlSet(d);
+  for(const n of have){const m=await idbGet(audKey(id,n));bytes+=m instanceof Blob?m.size:((m&&m.size)||0)}
+  d[id]={at:Date.now(),bytes,audio:[...have].sort((a,b)=>a-b),total:avail.length};dlSet(d);
   annuncia(readCache());
-  return {bytes};
+  return {bytes,got:todo.length};
 }
 async function removeDownload(id){
   await idbDel('book:'+id);
-  for(const n of Object.keys(audioOf(id)))await idbDel('aud:'+id+':'+n);
+  await idbDelPrefix('aud:'+id+':');
   const d=dlGet();delete d[id];dlSet(d);annuncia(readCache());
 }
 /* se il browser ha liberato lo spazio, l'icona di «scaricato» non deve restare */
 async function checkDownloads(){
   const d=dlGet();let ch=false;
-  for(const id of Object.keys(d))if(!(await idbGet('book:'+id))){delete d[id];ch=true}
+  for(const id of Object.keys(d)){
+    if(!(await idbGet('book:'+id))){delete d[id];ch=true;continue}
+    if(Array.isArray(d[id].audio)){
+      const ok=[];for(const n of d[id].audio)if(await idbGet(audKey(id,n)))ok.push(n);
+      if(ok.length!==d[id].audio.length){d[id].audio=ok;ch=true;if(id[0]==='k'&&!ok.length)delete d[id]}
+    }
+  }
   if(ch){dlSet(d);annuncia(readCache())}
 }
 
@@ -351,6 +537,8 @@ const urls={};            /* id libro → indirizzo locale dell'immagine, per <i
 const idb=()=>new Promise((res,rej)=>{const r=indexedDB.open('sb_cov',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 const idbGet=async k=>{try{const d=await idb();return await new Promise((res,rej)=>{const q=d.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}catch(e){return undefined}};
 const idbSet=async(k,v)=>{try{const d=await idb();await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=res;t.onerror=()=>rej(t.error)})}catch(e){}};
+const idbPut=async(k,v)=>{const d=await idb();await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=res;t.onerror=()=>rej(t.error||new Error('Salvataggio non riuscito'));t.onabort=()=>rej(new Error(t.error&&t.error.name==='QuotaExceededError'?'Spazio insufficiente sul dispositivo':((t.error&&t.error.message)||'Salvataggio non riuscito')))})};
+const idbDelPrefix=async p=>{try{const d=await idb();await new Promise(res=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').delete(IDBKeyRange.bound(p,p+'\uffff'));t.oncomplete=res;t.onerror=res;t.onabort=res})}catch(e){}};
 const idbDel=async k=>{try{const d=await idb();await new Promise(res=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').delete(k);t.oncomplete=res;t.onerror=res})}catch(e){}};
 const sig=ms=>{try{return AbortSignal.timeout(ms)}catch(e){const c=new AbortController();setTimeout(()=>c.abort(),ms);return c.signal}};
 const getJSON=async u=>{const r=await fetch(u,{signal:sig(12000)});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()};
@@ -657,7 +845,8 @@ async function menu(){
   card.append(b,cm,x,k);
 }
 
-window.SBTG={cached,fillMissing:cercaMancanti,list:listW,get:wrap(get),put:wrap(put),del:wrap(del),cover:wrap(cover),setMeta:wrap(setMeta),enrich:wrap(b=>applicaMeta(b,true)),isItalian,download:wrap(download),removeDownload,isDownloaded,downloadInfo,putAudio:wrap(putAudio),getAudio:wrap(getAudio),hasAudioLocal,delAudio:wrap(delAudio),audioOf,logout,menu};
+window.SBTG={cached,collections,saveCollection,deleteCollection,syncCollections:pushCols,fillMissing:cercaMancanti,list:listW,get:wrap(get),put:wrap(put),del:wrap(del),cover:wrap(cover),setMeta:wrap(setMeta),enrich:wrap(b=>applicaMeta(b,true)),isItalian,download:wrap(download),removeDownload,isDownloaded,downloadInfo,dlState,localAudio,putAudio:wrap(putAudio),getAudio:wrap(getAudio),hasAudioLocal,delAudio:wrap(delAudio),audioOf,
+  putTrack:wrap(putTrack),putManifest:wrap(putManifest),abortTracks,trimAudioCache,logout,menu};
 ledUpdate();
 addEventListener('offline',ledUpdate);
 addEventListener('online',()=>{ledUpdate();if(hasSession())listW().catch(()=>{})});

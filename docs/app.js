@@ -13,6 +13,7 @@ const nrm=t=>String(t==null?'':t).toLowerCase().normalize('NFD').replace(/[\u030
 let books=[],cur=null,segs=[],si=0,ci=0,playing=false,tok=0;
 let speed=+(ls('sb_speed')||1),voiceName=ls('sb_voice')||'',voices=[];
 let view='home',q='',fg='',fd='',lf='all',sortBy=ls('sb_sort')||'recent';
+let cols=[],colId=null,colFrom='lib',colEdit=false,colQueue='';   /* raccolte: elenco, quella aperta, da dove, modifica, coda di ascolto */
 
 /* ---------- accesso ai dati ---------- */
 const sbReady=()=>window.SBTG?Promise.resolve():new Promise(r=>addEventListener('sbtg-load',r,{once:true}));
@@ -174,13 +175,15 @@ function paintRes(all){
   if(!books.length){res.innerHTML=emptyBox();return}
   if(q.trim()||fg||fd||all){
     const l=books.filter(matches);
-    res.innerHTML=l.length?`<p class="cnt">${l.length} ${l.length===1?'libro':'libri'}</p><div class="grid">${l.map(b=>card(b)).join('')}</div>`:'<p class="mut">Nessun libro corrisponde. Prova con meno filtri.</p>';
+    const cm=q.trim()?cols.filter(c=>nrm(c.name).includes(nrm(q.trim()))):[];
+    res.innerHTML=(cm.length?`<h2>Raccolte</h2><div class="shelf">${cm.map(colCard).join('')}</div>${l.length?'<h2>Libri e audiolibri</h2>':''}`:'')+(l.length?`<p class="cnt">${l.length} ${l.length===1?'libro':'libri'}</p><div class="grid">${l.map(b=>card(b)).join('')}</div>`:(cm.length?'':'<p class="mut">Nessun libro corrisponde. Prova con meno filtri.</p>'));
     return;
   }
   const last=books.find(b=>b.id===ls('sb_last')),rec=[...books].sort((a,b)=>b.added-a.added);
   const gc={};books.forEach(b=>(b.genres||[]).forEach(g=>gc[g]=(gc[g]||0)+1));
   const topG=Object.keys(gc).filter(g=>gc[g]>=2&&g!=='Narrativa').sort((a,b)=>gc[b]-gc[a]).slice(0,3);
   res.innerHTML=(last?`<h2>Continua ad ascoltare</h2><div class="hero" data-id="${last.id}" tabindex="0" role="button"><div class="cvw">${cover(last)}</div><div class="t"><b>${esc(last.title)}</b><br><small class="mut">${esc(last.author||'')}</small><div class="bar"><i style="width:${Math.round((prog(last.id).pc||0)*100)}%"></i></div><small class="mut">${remaining(last)?'restano '+fmtDur(remaining(last)):''}</small></div><span class="go1">${ic('play')}</span></div>`:'')+
+    colShelf()+
     shelf('Aggiunti di recente',rec.slice(0,14))+
     shelf('Scaricati',books.filter(b=>isDl(b.id)))+
     topG.map(g=>shelf(g,books.filter(b=>(b.genres||[]).includes(g)))).join('');
@@ -194,6 +197,7 @@ function libList(){
 }
 function paintLib(){
   const A=view==='ab',base=books.filter(b=>isAb(b)===A),l=libList(),el=$('#libres');if(!el)return;
+  if(view==='lib')paintColSec();
   $('#libcnt').textContent=base.length+(A?(base.length===1?' audiolibro':' audiolibri'):(base.length===1?' libro':' libri'));
   el.innerHTML=l.length?`<div class="grid">${l.map(b=>card(b,1)).join('')}</div>`:(base.length?'<p class="mut">Nessun elemento in questa categoria.</p>':(A?emptyAb():emptyBox()));
   $('#libf').innerHTML=(A?LFS_AB:LFS).map(([k,t])=>`<button class="chip ${lf===k?'on':''}" data-lf="${k}">${t}</button>`).join('');
@@ -202,6 +206,7 @@ function paintLib(){
 function refresh(){
   if(view==='home'||view==='search'){if($('#q')){paintChips();paintRes(view==='search')}else render()}
   else if(view==='lib'||view==='ab')paintLib();
+  else if(view==='col')paintCol();
 }
 function render(){
   const m=$('#main');
@@ -212,10 +217,11 @@ function render(){
     if(view==='search'&&books.length&&matchMedia('(pointer:fine)').matches)$('#q').focus();
   }else if(view==='lib'||view==='ab'){
     const A=view==='ab';
-    m.innerHTML=`<div class="libhd"><h2>${A?'Audiolibri':'La mia libreria'} <small class="mut" id="libcnt" style="font-weight:400;font-size:13px"></small></h2><select class="sel" id="sort" aria-label="Ordina per">${Object.entries(SORTS).map(([k,v])=>`<option value="${k}" ${k===sortBy?'selected':''}>${v[0]}</option>`).join('')}</select></div><div class="chips" id="libf"></div><div id="libres" style="margin-top:12px"></div>`;
+    m.innerHTML=`<div class="libhd"><h2>${A?'Audiolibri':'La mia libreria'} <small class="mut" id="libcnt" style="font-weight:400;font-size:13px"></small></h2><select class="sel" id="sort" aria-label="Ordina per">${Object.entries(SORTS).map(([k,v])=>`<option value="${k}" ${k===sortBy?'selected':''}>${v[0]}</option>`).join('')}</select></div><div id="colsec"></div><div class="chips" id="libf"></div><div id="libres" style="margin-top:12px"></div>`;
     if(A&&books.some(isAb))m.insertAdjacentHTML('afterbegin',`<label class="go alt" style="cursor:pointer;margin:0 0 4px">${ic('plus','sm')} Aggiungi audiolibro<input type="file" multiple accept="${AUDIO_ACCEPT}" hidden data-abin></label>`);
     $('#sort').onchange=e=>{sortBy=e.target.value;ls('sb_sort',sortBy);paintLib()};
     paintLib();
+  }else if(view==='col'){paintCol()
   }else paintSettings();
 }
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
@@ -237,7 +243,7 @@ function showBook(id){
   const b=books.find(x=>x.id===id);if(!b)return;
   if(isAb(b)){showAb(id);return}
   const pc=Math.round((prog(id).pc||0)*100),dl=isDl(id),dls=dlSt(id),di=dl&&SBTG.downloadInfo(id);
-  const gen=(b.genres||[]).map(g=>`<span class="tag">${esc(g)}</span>`).join(' ');
+  const gen=(b.genres||[]).map(g=>`<span class="tag">${esc(g)}</span>`).join(' ')+colTags(b.id);
   const itOk=!b.synopsis||langOf(b)==='en'||!(window.SBTG&&SBTG.isItalian)||SBTG.isItalian(b.synopsis);
   sheet(`<div style="display:flex;gap:14px;align-items:flex-start"><div style="width:110px;flex:none">${cover(b)}</div><div style="min-width:0;flex:1"><h3 style="margin:0 0 4px">${esc(b.title)}</h3><div class="mut">${esc(b.author||'Autore sconosciuto')}</div>
     <div class="mut" style="margin:8px 0;font-size:13px">${b.minutes?'circa '+fmtDur(b.minutes)+' di ascolto':'durata non ancora calcolata'}${b.chapters?' · '+b.chapters.length+' capitoli':''}${audCount(b.id)?' · audio narrato':''}</div>
@@ -265,13 +271,16 @@ function showBook(id){
 $('#main').onclick=e=>{
   if(e.target.closest('[data-addin],[data-abin]'))return;
   const o=e.target.closest('[data-opt]');if(o){e.stopPropagation();bookMenu(o.dataset.opt);return}
+  const co=e.target.closest('[data-col]');if(co){openCol(co.dataset.col);return}
+  const mv=e.target.closest('[data-mv]');if(mv){colMove(+mv.dataset.i,mv.dataset.mv);return}
+  const rm=e.target.closest('[data-rmi]');if(rm){colRemove(+rm.dataset.rmi);return}
   const c=e.target.closest('[data-id]');if(c){c.classList.contains('hero')?openBook(c.dataset.id):showBook(c.dataset.id);return}
   const f=e.target.closest('[data-fg],[data-fd],[data-lf],[data-theme],[data-act]');if(!f)return;
   if(f.dataset.fg!==undefined){fg=f.dataset.fg;paintChips();paintRes(view==='search')}
   else if(f.dataset.fd!==undefined){fd=f.dataset.fd;paintChips();paintRes(view==='search')}
   else if(f.dataset.lf!==undefined){lf=f.dataset.lf;paintLib()}
   else if(f.dataset.theme){ls('sb_theme',f.dataset.theme==='auto'?null:f.dataset.theme);applyTheme();paintSettings()}
-  else if(f.dataset.act)settingsAct(f.dataset.act);
+  else if(f.dataset.act)(COLACTS.includes(f.dataset.act)?colAct(f.dataset.act):settingsAct(f.dataset.act));
 };
 $('#main').onkeydown=e=>{if(e.key==='Enter'){const c=e.target.closest('.card,.hero');if(c)c.click()}};
 $('#main').addEventListener('change',e=>{
@@ -372,6 +381,7 @@ function bookMenu(id){
   const kvoce=v=>item(`data-g="${v.id}" ${genJob?'disabled':''}`,'mic',esc(v.nome.replace(' (Kokoro)',''))+(ka.voice===v.id&&kc?` · ${kc}${kt?'/'+kt:''} capitoli pronti`:''),ka.voice===v.id&&kt&&kc>=kt?'Audiolibro completo: si ascolta dal dispositivo':ka.voice===v.id&&kc?'Completa: rifà solo i capitoli mancanti':'Crea l’audiolibro con questa voce');
   sheet(`<h3>${esc(b.title)}</h3>
    ${item('data-a="edit"','edit','Modifica titolo e autore')}
+   ${item('data-a="col"','list','Aggiungi a una raccolta','Per esempio una serie')}
    ${pc>=.98?item('data-a="unfin"','back','Segna come da ascoltare'):item('data-a="fin"','check','Segna come finito')}
    ${pc>0?item('data-a="reset"','back','Azzera l’avanzamento'):''}
    <h4>Audio narrato</h4>
@@ -389,6 +399,7 @@ function bookMenu(id){
     if(g){closeSheet();genBook(b,g.dataset.g);return}
     const x=e.target.closest('[data-a]');if(!x)return;const a=x.dataset.a;
     if(a==='edit'){editBook(b);return}
+    if(a==='col'){addToColSheet(id);return}
     if(a==='export'){exportText(b);return}
     closeSheet();
     if(a==='add'){audioBook=id;$('#afile').click()}
@@ -549,7 +560,7 @@ async function genBook(b,voice){
 function showAb(id){
   const b=books.find(x=>x.id===id);if(!b)return;
   const pc=Math.round((prog(id).pc||0)*100),st=dlSt(id),di=st!=='none'&&SBTG.downloadInfo(id);
-  const gen=(b.genres||[]).map(g=>`<span class="tag">${esc(g)}</span>`).join(' ');
+  const gen=(b.genres||[]).map(g=>`<span class="tag">${esc(g)}</span>`).join(' ')+colTags(b.id);
   const facts=[b.minutes?fmtDur(b.minutes):'',b.nch?b.nch+(b.nch===1?' capitolo':' capitoli'):'',b.nparts>1?b.nparts+' partizioni':'',b.size?fmtMB(b.size*1048576):''].filter(Boolean).join(' · ');
   const have=di&&Array.isArray(di.audio)?di.audio.length:0;
   sheet(`<div style="display:flex;gap:14px;align-items:flex-start"><div style="width:110px;flex:none">${cover(b)}</div><div style="min-width:0;flex:1"><h3 style="margin:0 0 4px">${esc(b.title)}</h3><div class="mut">${esc(b.author||'Autore sconosciuto')}</div><div class="mut" style="margin:8px 0;font-size:13px">${esc(facts)}</div><div style="display:flex;flex-wrap:wrap;gap:6px">${gen}</div></div></div>
@@ -578,6 +589,7 @@ function abMenu(id){
   const b=books.find(x=>x.id===id);if(!b)return;const pc=prog(id).pc||0;
   sheet(`<h3>${esc(b.title)}</h3>
    ${item('data-a="edit"','edit','Modifica titolo e autore')}
+   ${item('data-a="col"','list','Aggiungi a una raccolta','Per esempio una serie')}
    ${pc>=.98?item('data-a="unfin"','back','Segna come da ascoltare'):item('data-a="fin"','check','Segna come finito')}
    ${pc>0?item('data-a="reset"','back','Azzera l’avanzamento'):''}
    ${item('data-a="dl"','down','Gestisci il download','Scegli quanti capitoli tenere sul dispositivo')}
@@ -586,6 +598,7 @@ function abMenu(id){
   $('#sheet').onclick=e=>{
     const x=e.target.closest('[data-a]');if(!x)return;const a=x.dataset.a;
     if(a==='edit'){editBook(b);return}
+    if(a==='col'){addToColSheet(id);return}
     if(a==='dl'){dlSheet(b);return}
     closeSheet();
     if(a==='fin')setProgress(id,1);
@@ -660,6 +673,153 @@ async function abUpload(an,plan,title,author,tried){
     }
     toast(job.stop||/Annullato/.test((e&&e.message)||'')?'Caricamento annullato: i file già inviati sono stati rimossi':'Caricamento non riuscito: '+((e&&e.message)||e));
   }finally{try{wl&&wl.release()}catch(x){}if(upJob===job){upJob=null;jobHide()}}
+}
+
+/* ---------- raccolte (serie): libri e audiolibri raggruppati e ordinati ---------- */
+const COLACTS=['newcol','colback','coledit','colmenu','colplay','coladd'];
+const natT=(a,b)=>String(a).localeCompare(String(b),'it',{numeric:true,sensitivity:'base'});
+const colItems=c=>c.items.map(id=>books.find(b=>b.id===id)).filter(Boolean);
+const colTags=id=>cols.filter(c=>c.items.includes(id)).map(c=>`<span class="tag">▤ ${esc(c.name)}</span>`).join(' ');
+function colStats(c){
+  const it=colItems(c),nb=it.filter(b=>!isAb(b)).length;let tot=0,w=0;
+  for(const b of it){const m=b.minutes||60;tot+=m;w+=m*Math.min(1,prog(b.id).pc||0)}
+  return {it,nb,na:it.length-nb,min:it.reduce((a,b)=>a+(b.minutes||0),0),pc:tot?w/tot:0};
+}
+function colCover(c){   /* copertina a mosaico con i primi elementi */
+  const it=colItems(c).slice(0,4);
+  if(!it.length){const h=hue(c.name);return `<div class="cv" style="background:linear-gradient(145deg,hsl(${h} 55% 40%),hsl(${(h+50)%360} 60% 25%))"><b>${esc(c.name)}</b><i>Raccolta</i></div>`}
+  if(it.length===1)return cover(it[0]);
+  return `<div class="collage n${it.length}">${it.map(b=>cover(b)).join('')}</div>`;
+}
+const colFacts=s=>[s.nb?s.nb+(s.nb===1?' libro':' libri'):'',s.na?s.na+(s.na===1?' audiolibro':' audiolibri'):''].filter(Boolean).join(' · ')||'Vuota';
+function colCard(c){
+  const s=colStats(c);
+  return `<div class="card colcard" data-col="${c.id}" tabindex="0" role="button"><div class="cvw">${colCover(c)}<span class="bdg cnt">${s.it.length}</span></div><p>${esc(c.name)}</p><small>${colFacts(s)}</small></div>`;
+}
+const colShelf=()=>cols.length?`<h2 class="hd2">Raccolte<button class="chip" data-act="newcol">+ Nuova</button></h2><div class="shelf">${cols.map(colCard).join('')}</div>`:'';
+function paintColSec(){
+  const e=$('#colsec');if(!e)return;
+  e.innerHTML=cols.length?colShelf():`<h2 class="hd2">Raccolte<button class="chip" data-act="newcol">+ Nuova</button></h2><p class="note mut" style="margin:0 0 6px">Raggruppa libri e audiolibri della stessa serie (per esempio «Harry Potter») per ascoltarli in ordine.</p>`;
+}
+const navSet=()=>{const v=view==='col'?(colFrom==='home'?'home':'lib'):view;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.v===v))};
+function openCol(id){
+  if(view!=='col')colFrom=(view==='home'||view==='search')?'home':'lib';
+  colId=id;colEdit=false;view='col';navSet();render();scrollTo(0,0);
+}
+function paintCol(){
+  const c=cols.find(x=>x.id===colId);
+  if(!c){view=colFrom||'lib';navSet();render();return}
+  const s=colStats(c),pc=Math.round(s.pc*100),n=c.items.length;
+  const facts=[colFacts(s),s.min?fmtDur(s.min):'',pc?pc+'% ascoltato':''].filter(Boolean).join(' · ');
+  const rows=c.items.map((id,i)=>{
+    const b=books.find(x=>x.id===id),mv=colEdit?`<span class="mv"><button data-mv="up" data-i="${i}" aria-label="Sposta su" ${i===0?'disabled':''}>↑</button><button data-mv="down" data-i="${i}" aria-label="Sposta giù" ${i===n-1?'disabled':''}>↓</button><button data-rmi="${i}" aria-label="Togli dalla raccolta">${ic('close','sm')}</button></span>`:'';
+    if(!b)return `<div class="colrow miss"><span class="num">${i+1}</span><div class="t"><b>Elemento non disponibile</b><small>Forse è stato eliminato</small></div>${mv}</div>`;
+    const p=prog(b.id).pc||0;
+    return `<div class="colrow"><span class="num">${i+1}</span><div class="cvw sm" data-id="${b.id}" tabindex="0" role="button">${cover(b)}</div><div class="t" data-id="${b.id}"><b>${esc(b.title)}</b><small>${isAb(b)?'Audiolibro':'Libro'}${b.minutes?' · '+fmtDur(b.minutes):''}${p>=.98?' · finito':p>.01?' · '+Math.round(p*100)+'%':''}</small>${p>.01&&p<.98?`<div class="bar"><i style="width:${Math.round(p*100)}%"></i></div>`:''}</div>${mv}</div>`;
+  }).join('');
+  $('#main').innerHTML=`<div class="colhd"><button class="chip" data-act="colback">‹ Indietro</button><span><button class="chip ${colEdit?'on':''}" data-act="coledit">${colEdit?'Fine':'Modifica'}</button> <button class="chip" data-act="colmenu" aria-label="Altre opzioni">${ic('more','sm')}</button></span></div>
+   <div class="colbig">${colCover(c)}</div><h1 class="coltitle">${esc(c.name)}</h1><p class="mut" style="text-align:center;margin:0 0 8px">${esc(facts)}</p>
+   ${n?`<div class="bar" style="max-width:360px;margin:0 auto"><i style="width:${pc}%"></i></div>`:''}
+   <div class="row2" style="margin:14px 0"><button class="go" data-act="colplay" ${s.it.length?'':'disabled'}>${ic('play','sm')} ${pc>0&&pc<98?'Continua':'Ascolta'}</button><button class="go alt" data-act="coladd">${ic('plus','sm')} Aggiungi</button></div>
+   ${n?`<div class="collist">${rows}</div>`:'<div class="empty"><b>Raccolta vuota</b>Aggiungi i libri e gli audiolibri della serie.</div>'}`;
+}
+function colAct(a){
+  if(a==='newcol')colPicker(null);
+  else if(a==='colback'){view=colFrom||'lib';colEdit=false;navSet();render();scrollTo(0,0)}
+  else if(a==='coledit'){colEdit=!colEdit;paintCol()}
+  else if(a==='colmenu')colMenu();
+  else if(a==='colplay')colPlay();
+  else if(a==='coladd'){const c=cols.find(x=>x.id===colId);if(c)colPicker(c)}
+}
+const colSave=(c,patch)=>{if(!window.SBTG){toast('Attendi un istante e riprova');return null}return SBTG.saveCollection({id:c.id,name:c.name,items:c.items,...patch})};
+function colMove(i,dir){
+  const c=cols.find(x=>x.id===colId);if(!c)return;
+  const j=dir==='up'?i-1:i+1;if(j<0||j>=c.items.length)return;
+  const it=[...c.items];[it[i],it[j]]=[it[j],it[i]];colSave(c,{items:it});
+}
+function colRemove(i){const c=cols.find(x=>x.id===colId);if(c)colSave(c,{items:c.items.filter((_,k)=>k!==i)})}
+function colMenu(){
+  const c=cols.find(x=>x.id===colId);if(!c)return;
+  sheet(`<h3>${esc(c.name)}</h3>${item('data-a="ren"','edit','Rinomina la raccolta')}${item('data-a="az"','list','Ordina per titolo (A–Z)','Utile se i titoli hanno il numero del volume')}<h4>Zona pericolosa</h4>${item('data-a="del"','trash','Elimina la raccolta','I libri e gli audiolibri restano nella libreria','danger')}`);
+  $('#sheet').onclick=e=>{
+    const x=e.target.closest('[data-a]');if(!x)return;const a=x.dataset.a;
+    if(a==='ren'){
+      sheet(`<h3>Rinomina la raccolta</h3><label class="fld">Nome<input id="rn" value="${esc(c.name)}"></label><button class="go" id="rng">Salva</button>`);
+      $('#rng').onclick=()=>{const nm=$('#rn').value.trim();if(!nm){toast('Il nome non può essere vuoto');return}closeSheet();colSave(c,{name:nm})};
+      return;
+    }
+    closeSheet();
+    if(a==='az'){const it=colItems(c).sort((p,q)=>natT(p.title,q.title)).map(b=>b.id);colSave(c,{items:[...it,...c.items.filter(id=>!it.includes(id))]})}
+    else if(a==='del'&&confirm('Eliminare la raccolta «'+c.name+'»? I libri e gli audiolibri restano nella libreria.')){
+      SBTG.deleteCollection(c.id);toast('Raccolta eliminata');
+    }
+  };
+}
+/* scelta degli elementi: per una nuova raccolta (col nullo) o per aggiungerne a una esistente.
+   I titoli che corrispondono al nome («Harry Potter») salgono in cima e si possono selezionare in un colpo. */
+function colPicker(col,pre){
+  const order=col?[...col.items]:[...(pre||[])],all=[...books].sort((a,b)=>natT(a.title,b.title));
+  let nameV='',query='';
+  const toks=()=>nrm(nameV).split(/\s+/).filter(t=>t.length>=3);
+  const hit=b=>{const t=toks();if(!t.length)return 0;const h=nrm(b.title+' '+(b.author||''));return t.every(x=>h.includes(x))?1:0};
+  const row=b=>{const on=order.includes(b.id);return `<button class="it pk" data-pk="${b.id}"><span class="chk ${on?'on':''}">${on?ic('check'):''}</span><span>${esc(b.title)}<small>${isAb(b)?'Audiolibro':'Libro'}${b.author?' · '+esc(b.author):''}${on?' · n. '+(order.indexOf(b.id)+1):''}</small></span></button>`};
+  const paint=()=>{
+    const q2=nrm(query.trim()),l=all.filter(b=>!q2||nrm(b.title+' '+(b.author||'')).includes(q2)).sort((a,b)=>hit(b)-hit(a));
+    $('#pkl').innerHTML=l.length?l.map(row).join(''):'<p class="mut">'+(books.length?'Nessun risultato.':'Non hai ancora libri o audiolibri da raggruppare.')+'</p>';
+    $('#pkc').textContent=order.length+(order.length===1?' selezionato':' selezionati');
+  };
+  sheet(`<h3>${col?'Aggiungi alla raccolta':'Nuova raccolta'}</h3>${col?'':'<label class="fld">Nome della raccolta<input id="pkn" placeholder="Es. Harry Potter"></label>'}
+   <input type="search" id="pks" placeholder="Cerca tra libri e audiolibri…" aria-label="Cerca">
+   <div class="pkbar">${col?'':'<button class="chip" id="pkm">Seleziona quelli che corrispondono al nome</button>'}<span id="pkc" class="mut small"></span></div>
+   <div id="pkl"></div><button class="go" id="pkgo">${col?'Fatto':'Crea la raccolta'}</button>`);
+  paint();
+  $('#sheet').oninput=e=>{
+    if(e.target.id==='pkn'){nameV=e.target.value;paint()}
+    else if(e.target.id==='pks'){query=e.target.value;paint()}
+  };
+  $('#sheet').onclick=e=>{
+    const t=e.target.closest('[data-pk]');
+    if(t){const id=t.dataset.pk,k=order.indexOf(id);if(k>=0)order.splice(k,1);else order.push(id);const sc=$('#sheet').scrollTop;paint();$('#sheet').scrollTop=sc;return}
+    if(e.target.closest('#pkm')){
+      if(!toks().length){toast('Scrivi prima il nome della serie');return}
+      const m=all.filter(b=>hit(b)&&!order.includes(b.id));m.forEach(b=>order.push(b.id));paint();
+      toast(m.length?m.length+(m.length===1?' elemento selezionato':' elementi selezionati')+': potrai riordinarli dopo':'Nessun titolo corrisponde a quel nome');return;
+    }
+    if(e.target.closest('#pkgo')){
+      if(col){colSave(col,{items:order});closeSheet();return}
+      const nm=($('#pkn').value||'').trim();if(!nm){toast('Dai un nome alla raccolta');return}
+      if(cols.some(c=>nrm(c.name)===nrm(nm))&&!confirm('Esiste già una raccolta con questo nome. Ne creo un’altra?'))return;
+      const id=SBTG.saveCollection({name:nm,items:order});closeSheet();toast('Raccolta creata');openCol(id);
+    }
+  };
+}
+function addToColSheet(id){
+  const b=books.find(x=>x.id===id);if(!b)return;
+  const draw=()=>sheet(`<h3>Aggiungi a una raccolta</h3><p class="note">«${esc(b.title)}»</p>`+(cols.length?cols.map(c=>{const on=c.items.includes(id);return `<button class="it" data-tc="${c.id}"><span class="chk ${on?'on':''}">${on?ic('check'):''}</span><span>${esc(c.name)}<small>${c.items.length} ${c.items.length===1?'elemento':'elementi'}</small></span></button>`}).join(''):'<p class="note">Non hai ancora nessuna raccolta.</p>')+item('data-tn="1"','plus','Nuova raccolta con questo elemento'));
+  draw();
+  $('#sheet').onclick=e=>{
+    const t=e.target.closest('[data-tc]');
+    if(t){const c=cols.find(x=>x.id===t.dataset.tc);if(!c)return;const has=c.items.includes(id);colSave(c,{items:has?c.items.filter(x=>x!==id):[...c.items,id]});draw();return}
+    if(e.target.closest('[data-tn]'))colPicker(null,[id]);
+  };
+}
+function colPlay(){   /* riprende da dove eri: il primo elemento iniziato, altrimenti il primo non finito */
+  const c=cols.find(x=>x.id===colId);if(!c)return;
+  const it=colItems(c);if(!it.length)return;
+  const pcOf=b=>prog(b.id).pc||0;
+  openBook((it.find(x=>pcOf(x)>.01&&pcOf(x)<.98)||it.find(x=>pcOf(x)<.98)||it[0]).id);
+}
+/* fine di un libro o audiolibro: se si ascoltava dalla pagina di una raccolta, parte il successivo non finito */
+function bookEnded(){
+  const id=cur&&cur.id;pause();
+  if(!id)return;
+  ls('sb_p_'+id,JSON.stringify({...prog(id),pc:1}));
+  const c=colQueue&&cols.find(x=>x.id===colQueue);
+  if(c){
+    const nx=c.items.slice(c.items.indexOf(id)+1).map(x=>books.find(b=>b.id===x)).find(b=>b&&(prog(b.id).pc||0)<.98);
+    if(nx){toast('Prossimo nella raccolta «'+c.name+'»: '+nx.title);openBook(nx.id,true);return}
+  }
+  refresh();
 }
 
 /* ---------- impostazioni ---------- */
@@ -791,7 +951,7 @@ function feed(my){
     }
     enqueue(my,v,qc,qi,qs);qi++;
   }
-  if(pend===0&&qi>=qs.length&&qc+1>=cur.chapters.length)pause();   /* fine del libro */
+  if(pend===0&&qi>=qs.length&&qc+1>=cur.chapters.length)bookEnded();   /* fine del libro */
 }
 /* alcune voci online di Chrome si interrompono dopo ~15 s: un "respiro" ogni 10 s le tiene vive */
 function keepAlive(v){clearInterval(ka);ka=0;
@@ -852,7 +1012,7 @@ async function pRun(my){
       pTimers.push(setTimeout(()=>{if(my!==tok)return;if(cc!==ci){ci=cc;segs=aa}si=ii;if(ii%4===0)save();ui()},Math.max(0,(at-now)*1000)));
       t=at+buf.duration+pSil(g);started=true;i++;
     }
-    if(my===tok&&playing){await new Promise(r=>setTimeout(r,Math.max(0,(t-ctx.currentTime)*1000)));if(my===tok){if(eoc)sleepDone();else if(toAudio>=0)jump(toAudio,0);else pause()}}   /* fine capitolo (→ audio narrato) o fine libro */
+    if(my===tok&&playing){await new Promise(r=>setTimeout(r,Math.max(0,(t-ctx.currentTime)*1000)));if(my===tok){if(eoc)sleepDone();else if(toAudio>=0)jump(toAudio,0);else bookEnded()}}   /* fine capitolo (→ audio narrato) o fine libro */
   }catch(e){if(my!==tok)return;console.error(e);toast('Voce offline: '+((e&&e.message)||e));pause()}
 }
 
@@ -976,7 +1136,7 @@ au.addEventListener('ended',()=>{
   if(!playing||!useAudio())return;aT0=0;
   if(isAb(cur)){const c=cur.chapters;while(ci+1<c.length&&c[ci+1].part===c[ci].part)ci++}   /* fine del file: si passa alla partizione dopo */
   if(sleepEoc&&ci===sleepCh){sleepDone();return}
-  if(ci+1<cur.chapters.length)jump(ci+1,0);else pause();
+  if(ci+1<cur.chapters.length)jump(ci+1,0);else bookEnded();
 });
 au.addEventListener('error',()=>{if(playing&&useAudio()&&au.src&&!au.src.startsWith('data:')){toast('Audio non riproducibile');pause()}});
 
@@ -1000,12 +1160,14 @@ function jump(i,s){
 function skip(dir){useAudio()?aSeekBy(15*dir):jump(ci,si+4*dir)}
 function prevCh(){if(cur)jump(Math.max(0,(useAudio()?aT>5:si>3)?ci:ci-1),0)}
 function nextCh(){if(cur&&ci+1<cur.chapters.length)jump(ci+1,0)}
-async function openBook(id){
+async function openBook(id,keepQueue){
   const b=books.find(x=>x.id===id);if(!b)return;
+  if(!keepQueue)colQueue=view==='col'?colId:'';   /* si parte dalla pagina di una raccolta: a fine libro si passa al successivo */
   try{await ensureChapters(b)}catch(e){return toast('Errore di download: '+e.message)}
   if(cur&&cur.id!==id){pause()}
   if(!cur||cur.id!==id){cur=b;const p=prog(id);aT=0;aT0=p.at||0;loadCh(Math.min(p.ch||0,b.chapters.length-1),p.si||0);ls('sb_last',id);lastKey=''}
-  openPlayer();play();
+  if(!keepQueue)openPlayer();
+  play();
 }
 function openPlayer(){const p=$('#pl');p.classList.add('open');p.setAttribute('aria-hidden','false')}
 function minimize(){const p=$('#pl');p.classList.remove('open');p.setAttribute('aria-hidden','true')}
@@ -1171,7 +1333,7 @@ addEventListener('keydown',e=>{
 
   async function bootLib(){
     await sbReady();
-    books=SBTG.cached();render();
+    books=SBTG.cached();cols=SBTG.collections();render();
     if(books.length){   /* catalogo già sul dispositivo: l’app si apre subito, Telegram si aggiorna in secondo piano */
       SBTG.list().then(()=>refresh()).catch(e=>toast('Catalogo non aggiornato: '+e.message));
     }else{
@@ -1228,6 +1390,7 @@ addEventListener('sbtg-catalog',e=>{
   if(cur){const n=books.find(b=>b.id===cur.id);if(n&&n!==cur){n.chapters=n.chapters||cur.chapters;n.parts=n.parts||cur.parts;n.totalDur=n.totalDur||cur.totalDur;cur=n}}
   refresh();
 });
-addEventListener('online',()=>refresh());
+addEventListener('online',()=>{refresh();if(window.SBTG)SBTG.syncCollections()});
+addEventListener('sbtg-collections',e=>{cols=e.detail||[];refresh()});
 applyTheme();
 if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
